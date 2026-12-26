@@ -30,43 +30,51 @@ export function startLedgerHeadPoll(
   } = options
 
   let lastSequence: number | null = null
-  const stoppedRef = { current: false }
+  const lifetime = new AbortController()
+  let inFlight = false
 
   const tick = async (): Promise<void> => {
-    if (stoppedRef.current) return
+    if (lifetime.signal.aborted || inFlight) return
+    inFlight = true
 
-    const body = buildJsonRpcRequest('getLatestLedger', {}, toRpcRequestId())
-    const response = await callRpc<{ result?: LatestLedgerResult }>(
-      rpcConfig,
-      body,
-    )
+    try {
+      const body = buildJsonRpcRequest('getLatestLedger', {}, toRpcRequestId())
+      const response = await callRpc<{ result?: LatestLedgerResult }>(
+        rpcConfig,
+        body,
+        lifetime.signal,
+      ).catch(() => null)
 
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- stop() can run during await
-    if (stoppedRef.current) return
-    if (isRpcError(response)) return
-
-    const result = response.result
-    if (
-      result == null ||
-      typeof result !== 'object' ||
-      typeof result.sequence !== 'number'
-    ) {
-      return
-    }
-
-    const { sequence } = result
-    if (lastSequence === null || sequence > lastSequence) {
-      lastSequence = sequence
-      onLedgerChange(sequence)
+      // The poll may have stopped while the body was being read.
+      if (lifetime.signal.aborted || !response || isRpcError(response)) return
+      const sequence = response.result?.sequence
+      if (
+        typeof sequence !== 'number' ||
+        !Number.isSafeInteger(sequence) ||
+        sequence < 0
+      ) {
+        return
+      }
+      if (lastSequence === null || sequence > lastSequence) {
+        lastSequence = sequence
+        onLedgerChange(sequence)
+      }
+    } finally {
+      inFlight = false
     }
   }
 
-  const intervalId = setInterval(tick, intervalMs)
-  tick()
+  // Overflowing delays otherwise become near-zero browser timers.
+  const period =
+    Number.isFinite(intervalMs) && intervalMs >= 1 && intervalMs <= 2147483647
+      ? intervalMs
+      : DEFAULT_INTERVAL_MS
+  const intervalId = setInterval(tick, period)
+  void tick()
 
   return function stop(): void {
-    if (stoppedRef.current) return
-    stoppedRef.current = true
+    if (lifetime.signal.aborted) return
+    lifetime.abort()
     clearInterval(intervalId)
   }
 }

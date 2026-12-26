@@ -17,6 +17,34 @@ describe('callRpc', () => {
     vi.clearAllMocks()
   })
 
+  it('does not fetch when a caller has already cancelled', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await callRpc(defaultConfig, {}, controller.signal)
+    expect(result).toMatchObject({ code: 'CANCELLED', isTimeout: false })
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the timeout until the response body has arrived', async () => {
+    vi.useFakeTimers()
+    try {
+      mockFetch.mockImplementationOnce((_url: string, init: RequestInit) => ({
+        ok: true,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            )
+          }),
+      }))
+      const result = callRpc(defaultConfig)
+      await vi.advanceTimersByTimeAsync(defaultConfig.timeout)
+      expect(await result).toMatchObject({ code: 'TIMEOUT', isTimeout: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('should handle successful responses', async () => {
     const mockData = { result: 'success', id: 123 }
     mockFetch.mockResolvedValueOnce({

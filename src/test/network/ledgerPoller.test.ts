@@ -130,6 +130,46 @@ describe('startLedgerHeadPoll', () => {
     })
   })
 
+  it('skips overlapping requests and aborts pending work on stop', async () => {
+    const onLedgerChange = vi.fn()
+    let settle: (value: unknown) => void = () => {}
+    mockCallRpc.mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve
+      }),
+    )
+    const stop = startLedgerHeadPoll({
+      rpcConfig: defaultRpcConfig,
+      intervalMs: 50,
+      onLedgerChange,
+    })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(mockCallRpc).toHaveBeenCalledTimes(1)
+    const signal = mockCallRpc.mock.calls[0][2]
+    stop()
+    expect(signal?.aborted).toBe(true)
+    settle({ result: { sequence: 501 } })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(onLedgerChange).not.toHaveBeenCalled()
+  })
+
+  it('recovers after failures and ignores invalid sequences', async () => {
+    const onLedgerChange = vi.fn()
+    mockCallRpc.mockRejectedValueOnce(new Error('offline'))
+    for (const sequence of [-1, 1.5, NaN, Infinity, 7]) {
+      mockCallRpc.mockResolvedValueOnce({ result: { sequence } })
+    }
+    const stop = startLedgerHeadPoll({
+      rpcConfig: defaultRpcConfig,
+      intervalMs: 100,
+      onLedgerChange,
+    })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(onLedgerChange).toHaveBeenCalledTimes(1)
+    expect(onLedgerChange).toHaveBeenCalledWith(7)
+    stop()
+  })
+
   describe('stop function', () => {
     it('halts further polling and callbacks after stop', async () => {
       const onLedgerChange = vi.fn()
@@ -228,6 +268,7 @@ describe('startLedgerHeadPoll', () => {
           jsonrpc: '2.0',
           method: 'getLatestLedger',
         }),
+        expect.any(AbortSignal),
       )
       stop()
     })
